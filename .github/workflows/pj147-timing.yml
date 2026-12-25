@@ -1,0 +1,58 @@
+name: pj147-timing
+on: push
+permissions:
+  contents: read
+jobs:
+  before:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: .kinsho }
+      - name: time it
+        env: { OPENCODE_VERSION: "1.18.34" }
+        run: |
+          start=$(date +%s)
+          mkdir -p .opencode/agent .opencode/plugins
+          cp .kinsho/.opencode/agent/kinsho-review.md .opencode/agent/kinsho-review.md
+          cp .kinsho/.opencode/plugins/kinsho-guard.js .opencode/plugins/kinsho-guard.js
+          npm install -g opencode-ai@1.18.34
+          opencode --version
+          # opencode's own bash rule lets `>` and `<` through after an allowed
+          # script, so the guard plugin is what stops them. Without it loaded, stop;
+          # and make the trusted checkout read-only so a redirect cannot edit the
+          # scripts later steps run.
+          opencode debug config | grep -q 'plugins/kinsho-guard\.js' \
+            || { echo "::error::The Kinsho guard plugin is not loaded; refusing to run the model."; exit 1; }
+          chmod -R a-w .kinsho
+          echo "TIMING before: $(( $(date +%s) - start ))s"
+  after:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: .kinsho }
+      - name: time it
+        env: { OPENCODE_VERSION: "1.18.34" }
+        run: |
+          start=$(date +%s)
+          mkdir -p .opencode/agent .opencode/plugins
+          cp .kinsho/.opencode/agent/kinsho-review.md .opencode/agent/kinsho-review.md
+          cp .kinsho/.opencode/plugins/kinsho-guard.js .opencode/plugins/kinsho-guard.js
+          npm install -g "opencode-ai@${OPENCODE_VERSION}"
+          opencode --version
+          # opencode installs the plugin package at its own version, so a binary
+          # that is not the pinned one would make the pre-install below miss.
+          [ "$(opencode --version)" = "${OPENCODE_VERSION}" ] \
+            || { echo "::error::Expected opencode ${OPENCODE_VERSION}."; exit 1; }
+          for dir in .opencode "${XDG_CONFIG_HOME:-$HOME/.config}/opencode"; do
+            mkdir -p "$dir"
+            npm install --prefix "$dir" --save-exact --ignore-scripts --no-audit --no-fund \
+              "@opencode-ai/plugin@${OPENCODE_VERSION}"
+          done
+          # opencode's own bash rule lets `>` and `<` through after an allowed
+          # script, so the guard plugin is what stops them. Without it loaded, stop;
+          # and make the trusted checkout read-only so a redirect cannot edit the
+          # scripts later steps run.
+          opencode debug config | grep -q 'plugins/kinsho-guard\.js' \
+            || { echo "::error::The Kinsho guard plugin is not loaded; refusing to run the model."; exit 1; }
+          chmod -R a-w .kinsho
+          echo "TIMING after: $(( $(date +%s) - start ))s"
