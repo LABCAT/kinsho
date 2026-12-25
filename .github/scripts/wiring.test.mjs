@@ -154,6 +154,22 @@ test('the model does not start unless the guard plugin is loaded, and the script
   assert.ok(install.body.indexOf('debug config') < install.body.indexOf('chmod'));
 });
 
+test('opencode and its plugin package are installed by npm, pinned, before opencode first loads its config (PJ-147)', () => {
+  const install = workflowSteps(WORKFLOW).find((step) => step.name === 'Install opencode');
+  // One pin, used for the CLI and for the plugin package opencode would otherwise
+  // install itself (about 2.5 minutes per directory, cold).
+  assert.match(install.body, /OPENCODE_VERSION: "\d+\.\d+\.\d+"/);
+  assert.match(install.body, /npm install -g "opencode-ai@\$\{OPENCODE_VERSION\}"/);
+  assert.match(install.body, /Expected opencode/);
+  const prefix = install.body.match(/npm install --prefix "\$dir" [^\n]*\\\n\s*"@opencode-ai\/plugin@\$\{OPENCODE_VERSION\}"/);
+  assert.ok(prefix, 'the plugin package is installed with npm at the pinned version');
+  assert.match(install.body, /for dir in \.opencode "\$\{XDG_CONFIG_HOME:-\$HOME\/\.config\}\/opencode"/);
+  assert.match(prefix[0], /--ignore-scripts/);
+  assert.ok(install.body.indexOf('npm install --prefix') < install.body.indexOf('opencode debug config'));
+  // Nothing is cached between runs, so nothing from a PR can poison a cache.
+  assert.ok(!/actions\/cache|restore-keys/.test(WORKFLOW));
+});
+
 test('the post steps refuse a comment that carries a credential', () => {
   for (const name of ['Post review comment', 'Report automation failure']) {
     const step = workflowSteps(WORKFLOW).find((s) => s.name === name);

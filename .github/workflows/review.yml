@@ -603,11 +603,12 @@ jobs:
           cp .kinsho/.opencode/agent/kinsho-review.md .opencode/agent/kinsho-review.md
           cp .kinsho/.opencode/plugins/kinsho-guard.js .opencode/plugins/kinsho-guard.js
           npm install -g "opencode-ai@${OPENCODE_VERSION}"
-          opencode --version
           # opencode installs the plugin package at its own version, so a binary
           # that is not the pinned one would make the pre-install below miss.
-          [ "$(opencode --version)" = "${OPENCODE_VERSION}" ] \
-            || { echo "::error::Expected opencode ${OPENCODE_VERSION}."; exit 1; }
+          installed="$(opencode --version)"
+          echo "$installed"
+          [ "$installed" = "${OPENCODE_VERSION}" ] \
+            || { echo "::error::Expected opencode ${OPENCODE_VERSION}, got ${installed}."; exit 1; }
           for dir in .opencode "${XDG_CONFIG_HOME:-$HOME/.config}/opencode"; do
             mkdir -p "$dir"
             npm install --prefix "$dir" --save-exact --ignore-scripts --no-audit --no-fund \
