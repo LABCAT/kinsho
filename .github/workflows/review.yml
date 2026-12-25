@@ -584,14 +584,36 @@ jobs:
           echo "prompt_file=$PROMPT_FILE" >> "$GITHUB_OUTPUT"
           node .kinsho/.github/scripts/review-cli.mjs prompt
 
+      # Why the plugin package is installed here with npm: on its first config load
+      # opencode installs @opencode-ai/plugin into every config directory it uses
+      # (./.opencode and ~/.config/opencode) with its own bundled installer, and
+      # with a plugin configured `opencode debug config` waits for both. Cold, that
+      # took about 2.5 minutes per directory (about 4.5 in all); `npm install` does
+      # the same job in about 5 seconds. opencode skips its install when
+      # node_modules exists and package-lock.json already lists the package, so
+      # npm does it first, at the same pinned version. Nothing is cached between
+      # runs and nothing from the PR is involved: the packages come from the
+      # registry at this exact version, so there is no cache for a PR to poison.
       - name: Install opencode
         if: steps.access.outputs.allowed == 'true' && steps.safety.outputs.blocked != 'true'
+        env:
+          OPENCODE_VERSION: "1.18.34"
         run: |
           mkdir -p .opencode/agent .opencode/plugins
           cp .kinsho/.opencode/agent/kinsho-review.md .opencode/agent/kinsho-review.md
           cp .kinsho/.opencode/plugins/kinsho-guard.js .opencode/plugins/kinsho-guard.js
-          npm install -g opencode-ai@1.18.34
-          opencode --version
+          npm install -g "opencode-ai@${OPENCODE_VERSION}"
+          # opencode installs the plugin package at its own version, so a binary
+          # that is not the pinned one would make the pre-install below miss.
+          installed="$(opencode --version)"
+          echo "$installed"
+          [ "$installed" = "${OPENCODE_VERSION}" ] \
+            || { echo "::error::Expected opencode ${OPENCODE_VERSION}, got ${installed}."; exit 1; }
+          for dir in .opencode "${XDG_CONFIG_HOME:-$HOME/.config}/opencode"; do
+            mkdir -p "$dir"
+            npm install --prefix "$dir" --save-exact --ignore-scripts --no-audit --no-fund \
+              "@opencode-ai/plugin@${OPENCODE_VERSION}"
+          done
           # opencode's own bash rule lets `>` and `<` through after an allowed
           # script, so the guard plugin is what stops them. Without it loaded, stop;
           # and make the trusted checkout read-only so a redirect cannot edit the
