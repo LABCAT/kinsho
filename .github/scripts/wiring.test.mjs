@@ -3,8 +3,12 @@
 //
 // Run with: node --test .github/scripts/wiring.test.mjs
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { agentViolations, parseFrontmatter, workflowSteps, workflowViolations } from './wiring-check.mjs';
 
@@ -168,6 +172,95 @@ test('opencode and its plugin package are installed by npm, pinned, before openc
   assert.ok(install.body.indexOf('npm install --prefix') < install.body.indexOf('opencode debug config'));
   // Nothing is cached between runs, so nothing from a PR can poison a cache.
   assert.ok(!/actions\/cache|restore-keys/.test(WORKFLOW));
+});
+
+// opencode lists a plugin in its config even when the file fails to load, and then
+// runs without it, so the install step cannot catch a broken guard. This does.
+test('the guard plugin loads from its installed place and refuses a redirect', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'kinsho-guard-'));
+  try {
+    cpSync(fileURLToPath(new URL('.', import.meta.url)), join(root, '.kinsho/.github/scripts'), { recursive: true });
+    mkdirSync(join(root, '.opencode/plugins'), { recursive: true });
+    const file = join(root, '.opencode/plugins/kinsho-guard.mjs');
+    writeFileSync(file, PLUGIN);
+    const { KinshoGuard } = await import(pathToFileURL(file).href);
+    const before = (await KinshoGuard())['tool.execute.before'];
+    const allowed = 'node .kinsho/.github/scripts/kinsho-exec.mjs test';
+    await before({ tool: 'bash' }, { args: { command: allowed } });
+    await assert.rejects(before({ tool: 'bash' }, { args: { command: `${allowed} > x` } }), /Kinsho denied/);
+    await assert.rejects(before({ tool: 'webfetch' }, { args: { url: 'https://example.com/' } }), /Kinsho denied/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Runs the step's real script, with stand-ins for npm and opencode, the way
+// GitHub does (`bash -e`), and reports how it ended and what it called.
+function runInstallStep({ version, guardLoaded = true, failInstall = '' } = {}) {
+  const body = workflowSteps(WORKFLOW).find((step) => step.name === 'Install opencode').body;
+  const pinned = body.match(/OPENCODE_VERSION: "([^"]+)"/)[1];
+  const script = body.split(/^ *run: \|\n/m)[1].replace(/^ {10}/gm, '');
+  const root = mkdtempSync(join(tmpdir(), 'kinsho-install-'));
+  try {
+    const bin = join(root, 'bin');
+    const work = join(root, 'work');
+    const log = join(root, 'calls.log');
+    mkdirSync(bin);
+    mkdirSync(join(work, '.kinsho'), { recursive: true });
+    cpSync(fileURLToPath(new URL('../../.opencode', import.meta.url)), join(work, '.kinsho/.opencode'), { recursive: true });
+    writeFileSync(log, '');
+    const stub = (name, lines) => {
+      writeFileSync(join(bin, name), ['#!/bin/bash', `echo "${name} $*" >> "$CALLS"`, ...lines, ''].join('\n'));
+      chmodSync(join(bin, name), 0o755);
+    };
+    stub('npm', ['if [ -n "$FAIL_INSTALL" ] && [[ "$*" == *"$FAIL_INSTALL"* ]]; then exit 1; fi']);
+    stub('opencode', [
+      'if [ "$1" = --version ]; then echo "$FAKE_VERSION"; fi',
+      'if [ "$1 $2" = "debug config" ] && [ "$GUARD_LOADED" = true ]; then echo "file:///w/.opencode/plugins/kinsho-guard.js"; fi'
+    ]);
+    const result = spawnSync('bash', ['-e', '-c', script], {
+      cwd: work,
+      encoding: 'utf8',
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        HOME: join(root, 'home'),
+        CALLS: log,
+        OPENCODE_VERSION: pinned,
+        FAKE_VERSION: version ?? pinned,
+        GUARD_LOADED: String(guardLoaded),
+        FAIL_INSTALL: failInstall
+      }
+    });
+    return { status: result.status, output: result.stdout + result.stderr, calls: readFileSync(log, 'utf8').trim().split('\n') };
+  } finally {
+    spawnSync('chmod', ['-R', 'u+w', root]);
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test('the install step succeeds with the guard loaded, after both plugin installs', () => {
+  const { status, output, calls } = runInstallStep();
+  assert.equal(status, 0, output);
+  assert.equal(calls.filter((call) => call.startsWith('npm install --prefix')).length, 2);
+  assert.equal(calls.at(-1), 'opencode debug config');
+});
+
+test('the install step fails, so the model never starts, when the guard is not loaded', () => {
+  const { status, output } = runInstallStep({ guardLoaded: false });
+  assert.notEqual(status, 0);
+  assert.match(output, /guard plugin is not loaded/);
+});
+
+test('the install step fails on a wrong opencode version or any failed npm install', () => {
+  const wrong = runInstallStep({ version: '0.0.1' });
+  assert.notEqual(wrong.status, 0);
+  assert.match(wrong.output, /Expected opencode/);
+  assert.ok(!wrong.calls.some((call) => call.startsWith('npm install --prefix')));
+  for (const failInstall of ['-g opencode-ai', '--prefix .opencode', '/.config/opencode']) {
+    const failed = runInstallStep({ failInstall });
+    assert.notEqual(failed.status, 0, failInstall);
+    assert.ok(!failed.calls.includes('opencode debug config'), failInstall);
+  }
 });
 
 test('the post steps refuse a comment that carries a credential', () => {
